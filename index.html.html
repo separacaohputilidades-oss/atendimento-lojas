@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Consulta – Resumo Atendimento</title>
+<script src="https://cdn.tailwindcss.com"></script>
+
+<style>
+body{background:#f8fafc}
+
+/* filtros estilo Excel */
+.filtro-item{
+  padding:10px;
+  border-radius:10px;
+  cursor:pointer;
+  margin-bottom:6px;
+  background:#f1f5f9;
+  user-select:none;
+  font-size:14px;
+}
+.filtro-item:hover{background:#e2e8f0}
+.filtro-item.ativo{
+  background:#2563eb;
+  color:#fff;
+  font-weight:600;
+}
+
+/* alertas */
+.linha-vermelha{
+  background:#ffcb00!important;
+  color:white;
+}
+.dif-negativa{
+  background:#fb923c;
+  font-weight:700;
+}
+
+td,th{
+  padding:6px;
+  font-size:13px;
+}
+th{cursor:pointer}
+</style>
+</head>
+
+<body class="p-3 md:p-6">
+
+<h1 class="text-xl md:text-2xl font-bold text-blue-700 mb-6 text-center">
+Consulta – Resumo Atendimento
+</h1>
+
+<!-- FILTROS -->
+<div class="max-w-7xl mx-auto grid grid-cols-1 md:grid-cols-4 gap-4 mb-4">
+
+<div>
+<label class="text-sm font-semibold">Buscar Loja</label>
+<input id="buscaLoja" class="w-full border rounded p-2 mb-2"
+placeholder="Nome ou número">
+
+<input id="buscaResponsavel" class="w-full border rounded p-2 mb-2"
+placeholder="Filtrar Responsável">
+
+<input id="buscaRegiao" class="w-full border rounded p-2 mb-2"
+placeholder="Filtrar Região">
+
+<input id="buscaRota" class="w-full border rounded p-2"
+placeholder="Filtrar Rota">
+</div>
+
+<div>
+<label class="text-sm font-semibold">Responsável</label>
+<div id="filtroResponsavel"
+class="bg-white border rounded p-2 max-h-52 overflow-y-auto"></div>
+</div>
+
+<div>
+<label class="text-sm font-semibold">Região</label>
+<div id="filtroRegiao"
+class="bg-white border rounded p-2 max-h-52 overflow-y-auto"></div>
+</div>
+
+<div>
+<label class="text-sm font-semibold">Rota</label>
+<div id="filtroRota"
+class="bg-white border rounded p-2 max-h-52 overflow-y-auto"></div>
+</div>
+
+</div>
+
+<!-- BOTÕES -->
+<div class="max-w-7xl mx-auto flex flex-col md:flex-row gap-3 md:justify-end mb-4">
+<button onclick="toggleColunas()"
+class="bg-gray-700 text-white px-4 py-2 rounded w-full md:w-auto">
+Mostrar / Ocultar colunas
+</button>
+
+<button onclick="limparFiltros()"
+class="bg-red-600 hover:bg-red-700 text-white font-semibold px-4 py-2 rounded w-full md:w-auto">
+Limpar todos os filtros
+</button>
+</div>
+
+<!-- PAINEL COLUNAS -->
+<div id="painelColunas"
+class="hidden max-w-7xl mx-auto bg-white border rounded p-3 mb-4 flex flex-wrap gap-4"></div>
+
+<!-- TABELA -->
+<div class="overflow-x-auto max-w-7xl mx-auto">
+<table class="min-w-full border bg-white">
+<thead class="bg-blue-600 text-white" id="thead"></thead>
+<tbody id="tbody"></tbody>
+</table>
+</div>
+
+<!-- RESUMO -->
+<div id="resumo" class="max-w-7xl mx-auto mt-6 space-y-2"></div>
+
+<script>
+// ================= CONFIG =================
+const sheetId="1Yy4Rt2VfpTeibZezRxjD3QevNArOLsnpizluLyicBB4";
+const apiKey="AIzaSyBkEVB3Zf6npECVlu0Zf3R9xN2MB1N-7sY";
+const aba="Resumo_Atendimento";
+const url=`https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/${aba}?key=${apiKey}`;
+
+const STORE_FILTROS="filtrosResumo";
+const STORE_COLUNAS="colunasResumo";
+
+// ================= VARIÁVEIS =================
+let dados=[],headers=[],colunasVisiveis=[],ordem={};
+
+let filtros={
+  responsavel:new Set(),
+  regiao:new Set(),
+  rota:new Set()
+};
+
+// ================= UTIL =================
+function num(v){
+  if(!v)return 0;
+  let neg=v.toString().includes("-");
+  let n=v.toString().replace(/[^0-9]/g,"");
+  let r=Number(n);
+  return neg?-r:r;
+}
+
+function formatarMilhar(v){
+  if(!v)return"";
+  let n=num(v)/1000;
+  let t=n%1===0?n.toFixed(0):n.toFixed(1).replace(".",",");
+  return `R$ ${t} K`;
+}
+
+// ================= STORAGE =================
+function salvarFiltros(){
+  let o={};
+  Object.keys(filtros).forEach(k=>o[k]=[...filtros[k]]);
+  localStorage.setItem(STORE_FILTROS,JSON.stringify(o));
+}
+function carregarFiltros(){
+  let s=localStorage.getItem(STORE_FILTROS);
+  if(!s)return;
+  let o=JSON.parse(s);
+  Object.keys(o).forEach(k=>filtros[k]=new Set(o[k]));
+}
+function salvarColunas(){
+  localStorage.setItem(STORE_COLUNAS,JSON.stringify(colunasVisiveis));
+}
+function carregarColunas(){
+  let s=localStorage.getItem(STORE_COLUNAS);
+  if(s)colunasVisiveis=JSON.parse(s);
+}
+
+// ================= FILTROS =================
+function montarFiltro(id,campo,key,lista,busca){
+  let map=new Map();
+
+  lista.forEach(d=>{
+    let v=d[campo];
+    if(!v)return;
+    if(busca && !v.toLowerCase().includes(busca))return;
+    map.set(v,(map.get(v)||0)+1);
+  });
+
+  const valores=[...map.keys()];
+
+  if(busca && valores.length===1){
+    filtros[key].clear();
+    filtros[key].add(valores[0]);
+    salvarFiltros();
+  }
+
+  filtros[key]=new Set([...filtros[key]].filter(v=>map.has(v)));
+
+  const c=document.getElementById(id);
+  c.innerHTML="";
+
+  valores.sort().forEach(v=>{
+    const div=document.createElement("div");
+    div.className="filtro-item"+(filtros[key].has(v)?" ativo":"");
+    div.textContent=`${v} (${map.get(v)})`;
+    div.onclick=()=>{
+      filtros[key].has(v)?filtros[key].delete(v):filtros[key].add(v);
+      salvarFiltros();
+      filtrar();
+    };
+    c.appendChild(div);
+  });
+}
+
+// ================= TABELA =================
+function montarCabecalho(){
+  thead.innerHTML="<tr>"+headers.filter(h=>colunasVisiveis.includes(h))
+  .map(h=>`<th onclick="ordenar('${h}')" class="border">${h}</th>`).join("")+"</tr>";
+}
+
+function ordenar(col){
+  ordem[col]=ordem[col]==="asc"?"desc":"asc";
+  dados.sort((a,b)=>{
+    let v1=num(a[col])||a[col];
+    let v2=num(b[col])||b[col];
+    return ordem[col]==="asc"?(v1>v2?1:-1):(v1<v2?1:-1);
+  });
+  filtrar();
+}
+
+function montarTabela(lista){
+  tbody.innerHTML="";
+  if(!lista.length){
+    tbody.innerHTML="<tr><td class='p-4'>Nenhum dado</td></tr>";
+    return;
+  }
+
+  lista.forEach(r=>{
+    const tr=document.createElement("tr");
+    if(num(r["Dias Entrega"])>45)tr.classList.add("linha-vermelha");
+
+    tr.innerHTML=headers.filter(h=>colunasVisiveis.includes(h)).map(h=>{
+      let v=r[h]||"",cls="";
+      if(["Venda 2024","Venda 2025","DIFERENÇA"].includes(h))v=formatarMilhar(v);
+      if(h==="DIFERENÇA" && num(r[h])<0)cls="dif-negativa";
+      return `<td class="border ${cls}">${v}</td>`;
+    }).join("");
+    tbody.appendChild(tr);
+  });
+}
+
+// ================= RESUMO =================
+function gerarResumo(lista){
+  resumo.innerHTML="";
+  let grp={};
+
+  lista.forEach(r=>{
+    const resp=r["Responsável"];
+    if(!resp)return;
+
+    if(!grp[resp]){
+      grp[resp]={lojas:new Set(),difQtd:0,difSoma:0,dias45:0};
+    }
+
+    grp[resp].lojas.add(r["Loja"]);
+
+    const d=num(r["DIFERENÇA"]);
+    if(d<0){
+      grp[resp].difQtd++;
+      grp[resp].difSoma+=d;
+    }
+
+    if(num(r["Dias Entrega"])>45)grp[resp].dias45++;
+  });
+
+  Object.keys(grp).sort().forEach(r=>{
+    const g=grp[r];
+    resumo.innerHTML+=`
+    <div class="bg-white border rounded-lg p-3 shadow-sm flex flex-wrap gap-4 text-sm">
+      <div class="font-semibold text-blue-700 text-base w-full md:w-auto">${r}</div>
+      <div><strong>Lojas:</strong> ${g.lojas.size}</div>
+      <div><strong>Dif &lt; 0:</strong> ${g.difQtd}</div>
+      <div><strong>Soma Dif &lt; 0:</strong> ${formatarMilhar(g.difSoma)}</div>
+      <div><strong>&gt; 45 dias:</strong> ${g.dias45}</div>
+    </div>`;
+  });
+}
+
+// ================= FILTRAR =================
+function filtrar(){
+  let r=[...dados];
+
+  let bLoja=buscaLoja.value.toLowerCase();
+  if(bLoja)r=r.filter(d=>(d["Loja"]||"").toLowerCase().includes(bLoja));
+
+  if(filtros.responsavel.size)r=r.filter(d=>filtros.responsavel.has(d["Responsável"]));
+  if(filtros.regiao.size)r=r.filter(d=>filtros.regiao.has(d["Status"]));
+  if(filtros.rota.size)r=r.filter(d=>filtros.rota.has(d["%"]));
+
+  montarFiltro("filtroResponsavel","Responsável","responsavel",r,buscaResponsavel.value.toLowerCase());
+  montarFiltro("filtroRegiao","Status","regiao",r,buscaRegiao.value.toLowerCase());
+  montarFiltro("filtroRota","%","rota",r,buscaRota.value.toLowerCase());
+
+  montarCabecalho();
+  montarTabela(r);
+  gerarResumo(r);
+}
+
+// ================= COLUNAS =================
+function toggleColunas(){
+  painelColunas.classList.toggle("hidden");
+}
+function montarPainelColunas(){
+  painelColunas.innerHTML="";
+  headers.forEach(h=>{
+    const d=document.createElement("label");
+    d.className="flex gap-2 items-center";
+    d.innerHTML=`<input type="checkbox" ${colunasVisiveis.includes(h)?"checked":""}> ${h}`;
+    d.querySelector("input").onchange=e=>{
+      e.target.checked?colunasVisiveis.push(h):colunasVisiveis=colunasVisiveis.filter(c=>c!==h);
+      salvarColunas();
+      filtrar();
+    };
+    painelColunas.appendChild(d);
+  });
+}
+
+// ================= LIMPAR =================
+function limparFiltros(){
+  Object.values(filtros).forEach(s=>s.clear());
+  buscaLoja.value=buscaResponsavel.value=buscaRegiao.value=buscaRota.value="";
+  localStorage.removeItem(STORE_FILTROS);
+  filtrar();
+}
+
+// ================= LOAD =================
+fetch(url).then(r=>r.json()).then(d=>{
+  const headersOrig=d.values[0];
+  headers=headersOrig.filter(h=>!["Status","%"].includes(h));
+
+  dados=d.values.slice(1).map(l=>{
+    let o={};headersOrig.forEach((c,i)=>o[c]=l[i]||"");return o;
+  });
+
+  colunasVisiveis=[...headers];
+  carregarFiltros();carregarColunas();
+  montarPainelColunas();
+
+  ["buscaLoja","buscaResponsavel","buscaRegiao","buscaRota"]
+    .forEach(id=>document.getElementById(id).addEventListener("input",filtrar));
+
+  filtrar();
+});
+</script>
+
+</body>
+</html>
